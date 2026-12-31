@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/src"
-VERSION = "0.1.0-dev.1"
+VERSION = "0.1.0-dev.2"
 
 MANAGED = """
 (import workers:process :as workers)
@@ -17,6 +17,29 @@ MANAGED = """
   (let* ((owned (integer-to-string input)))
     (+ state (length owned))))
 (workers:serve #'step)
+"""
+
+PULL = """
+(import workers:process :as workers)
+(declaim (ftype (function ((mut (array-of fixnum))) fixnum :fails data-error) loop))
+(defun loop ((mut buffer))
+  (if (try (workers:request-end-p)) 0
+      (let* ((job (try (workers:read-request))))
+        (setf (aref buffer 0) (+ (aref buffer 0) (workers:job-input job)))
+        (workers:respond (+ (workers:job-state job) (aref buffer 0)))
+        (try (loop (mut buffer))))))
+(workers:ready)
+(let* ((buffer (make-array 1 :element-type 'fixnum)))
+  (try (loop (mut buffer)))
+  0)
+"""
+
+PULL_HOST = """
+(import workers:process :as workers)
+(let* ((worker (try (workers:start (first (command-line-arguments)) 10))))
+  (prin1 (try (workers:call worker 2))) (terpri)
+  (prin1 (try (workers:call worker -5))) (terpri)
+  (try (workers:close worker)))
 """
 
 HOST = """
@@ -71,7 +94,7 @@ def check(directory, norn, compiler, source):
                     "--version", VERSION, cwd=directory)
     assert "(import workers:process :as process)" in installed.stdout, installed
     lock = (directory / "norn.lock").read_text()
-    assert '0.1.0-dev.1' in lock and "workers" in lock, lock
+    assert '0.1.0-dev.2' in lock and "workers" in lock, lock
     upstream.rename(upstream.with_name("upstream-unavailable"))
     src = directory / "src"
     src.mkdir()
@@ -82,6 +105,8 @@ def check(directory, norn, compiler, source):
         "example": (EXAMPLE / "main.norn").read_text(),
         "managed": MANAGED,
         "host": HOST,
+        "pull": PULL,
+        "pull-host": PULL_HOST,
     }.items():
         source_file = src / f"{name}.norn"
         source_file.write_text(source)
@@ -92,6 +117,7 @@ def check(directory, norn, compiler, source):
     expected = [errno.EBUSY, 2, 0, 2, 32, 9, 42, errno.ESRCH, 18]
     assert list(map(int, result.stdout.splitlines())) == expected, result
     assert "overflow" in result.stderr, result
+    assert run(outputs["pull-host"], outputs["pull"]).stdout == "12\n9\n"
     print("norn add vendored workers:process. Offline build, concurrent requests, replacement, and failure isolation passed.")
 
 

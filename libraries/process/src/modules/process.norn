@@ -1,6 +1,9 @@
-(export worker start send receive call replace close serve)
+(export worker start send receive call replace close serve
+        ready request-end-p read-request respond
+        job job-state job-input)
 
 (defstruct worker (id fixnum))
+(defstruct job (state fixnum) (input fixnum))
 
 (declaim
   (ftype (function (string fixnum) worker :fails io-error) start)
@@ -8,6 +11,10 @@
   (ftype (function (worker) fixnum :fails io-error) receive close)
   (ftype (function (worker string) fixnum :fails io-error) replace)
   (ftype (function ((function (fixnum fixnum) fixnum)) fixnum) serve)
+  (ftype (function () fixnum) ready)
+  (ftype (function () boolean :fails data-error) request-end-p)
+  (ftype (function () job :fails data-error) read-request)
+  (ftype (function (fixnum) fixnum) respond)
   (ftype (function (string fixnum fixnum string) fixnum :fails io-error) request)
   (ftype (function ((function (fixnum fixnum) fixnum)) fixnum :fails data-error) serve-loop))
 
@@ -27,17 +34,30 @@
 (defun replace (worker executable) (try (request "r" (worker-id worker) 0 executable)))
 (defun close (worker) (try (request "q" (worker-id worker) 0 "")))
 
+;; A pull loop can borrow owned arrays from its enclosing activation.
+(defun ready ()
+  (handle (request "h" 0 0 "")
+    ((io-failure _ _) (error 'worker-handshake-failed))))
+
+(defun request-end-p ()
+  (try (data-end-p (mut (standard-input)))))
+
+(defun read-request ()
+  (let* ((state (try (read-fixnum (mut (standard-input)))))
+         (input (try (read-fixnum (mut (standard-input))))))
+    (make-job state input)))
+
+(defun respond (next)
+  (handle (request "o" 0 next "")
+    ((io-failure _ _) (error 'worker-response-failed))))
+
 (defun serve-loop (handler)
-  (if (try (data-end-p (mut (standard-input)))) 0
-      (let* ((state (try (read-fixnum (mut (standard-input)))))
-             (input (try (read-fixnum (mut (standard-input)))))
-             (next (funcall handler state input)))
-        (handle (request "o" 0 next "")
-          ((io-failure _ _) (error 'worker-response-failed)))
+  (if (try (request-end-p)) 0
+      (let* ((job (try (read-request))))
+        (respond (funcall handler (job-state job) (job-input job)))
         (try (serve-loop handler)))))
 
 (defun serve (handler)
-  (handle (request "h" 0 0 "")
-    ((io-failure _ _) (error 'worker-handshake-failed)))
+  (ready)
   (handle (serve-loop handler)
     ((data-failure _ _ _) (error 'invalid-worker-request))))

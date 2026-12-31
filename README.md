@@ -100,3 +100,21 @@ checks concurrent requests, replacement, and worker failure isolation.
 python3 /path/to/norn/tools/run-guarded.py python3 tests/check.py \
   --norn /path/to/norn/tools/norn --nornc /path/to/norn/nornc
 ```
+
+## Workers that keep owned buffers
+
+Use `serve` for an ordinary callback. For a worker that owns arrays or
+files across requests, call `ready` once, allocate resources in a scope
+that surrounds the request loop, and pass borrows to that loop.
+
+| Worker-side operation | Result |
+| --- | --- |
+| `(workers:ready)` | Completes the startup handshake. Call once before receiving work. |
+| `(workers:request-end-p)` | Waits for input or EOF. Returns true when the host has closed the stream. |
+| `(workers:read-request)` | Reads one request and returns a `workers:job`, with `job-state` and `job-input` fixnum accessors. |
+| `(workers:respond next-state)` | Sends one fixnum reply, which becomes the host's state for the next request. |
+
+The reader operations propagate `:fails data-error`. Exit on EOF and send
+exactly one reply per request. To configure several workers concurrently,
+send each worker a setup request before receiving their setup replies.
+See the [NornPy matrix-pool example](https://github.com/lesliesrussell/nornpy/tree/main/examples/matrix-pool).
