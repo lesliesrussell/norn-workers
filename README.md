@@ -7,11 +7,14 @@ through the imported library.
 
 ## Install
 
-Use a Norn compiler and matching runtime with process-worker support from
-the [process-workers branch](https://github.com/lesliesrussell/norn/tree/feature/process-workers)
-of the Norn compiler repo. Build that checkout with `just build` or install
-it to a writable prefix with `just install PATH`. The released Homebrew
-compiler predates the private worker primitive.
+Install the [Homebrew Norn formula](https://github.com/lesliesrussell/homebrew-norn)
+and use snapshot `0.3.0.20261231` or later. It includes the matching
+compiler and runtime with process-worker support.
+
+```sh
+brew tap lesliesrussell/norn
+brew install lesliesrussell/norn/norn
+```
 
 In an existing Norn project, run:
 
