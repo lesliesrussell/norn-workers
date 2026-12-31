@@ -1,0 +1,7 @@
+(import workers:process :as workers)
+
+(declaim (ftype (function (fixnum fixnum) fixnum) step))
+
+(defun step (state input) (+ state input))
+
+(workers:serve #'step)

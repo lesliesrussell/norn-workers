@@ -1,0 +1,43 @@
+(export worker start send receive call replace close serve)
+
+(defstruct worker (id fixnum))
+
+(declaim
+  (ftype (function (string fixnum) worker :fails io-error) start)
+  (ftype (function (worker fixnum) fixnum :fails io-error) send call)
+  (ftype (function (worker) fixnum :fails io-error) receive close)
+  (ftype (function (worker string) fixnum :fails io-error) replace)
+  (ftype (function ((function (fixnum fixnum) fixnum)) fixnum) serve)
+  (ftype (function (string fixnum fixnum string) fixnum :fails io-error) request)
+  (ftype (function ((function (fixnum fixnum) fixnum)) fixnum :fails data-error) serve-loop))
+
+(defun request (op id value path)
+  (try (%worker-request (join-strings
+                        (list op " " (integer-to-string id) " "
+                              (integer-to-string value) " " path)))))
+
+(defun start (executable initial-state)
+  (make-worker (try (request "s" 0 initial-state executable))))
+
+(defun send (worker input) (try (request "t" (worker-id worker) input "")))
+(defun receive (worker) (try (request "v" (worker-id worker) 0 "")))
+(defun call (worker input)
+  (try (send worker input))
+  (try (receive worker)))
+(defun replace (worker executable) (try (request "r" (worker-id worker) 0 executable)))
+(defun close (worker) (try (request "q" (worker-id worker) 0 "")))
+
+(defun serve-loop (handler)
+  (if (try (data-end-p (mut (standard-input)))) 0
+      (let* ((state (try (read-fixnum (mut (standard-input)))))
+             (input (try (read-fixnum (mut (standard-input)))))
+             (next (funcall handler state input)))
+        (handle (request "o" 0 next "")
+          ((io-failure _ _) (error 'worker-response-failed)))
+        (try (serve-loop handler)))))
+
+(defun serve (handler)
+  (handle (request "h" 0 0 "")
+    ((io-failure _ _) (error 'worker-handshake-failed)))
+  (handle (serve-loop handler)
+    ((data-failure _ _ _) (error 'invalid-worker-request))))

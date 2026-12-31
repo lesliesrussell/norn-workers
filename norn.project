@@ -1,0 +1,4 @@
+(package workers
+  (version "0.1.0-dev.1")
+  (public-modules
+    (process (process process))))

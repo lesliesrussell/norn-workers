@@ -1,0 +1,10 @@
+(import workers:process :as workers)
+
+(let* ((args (command-line-arguments))
+       (worker (try (workers:start (first args) 0))))
+  (prin1 (try (workers:call worker 2)))
+  (terpri)
+  (try (workers:replace worker (second args)))
+  (prin1 (try (workers:call worker 3)))
+  (terpri)
+  (try (workers:close worker)))
