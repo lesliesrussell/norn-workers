@@ -1,0 +1,59 @@
+(import (workers process process) :as process)
+
+(export response reply application-error malformed-request malformed-reply
+        make-reply make-application-error make-malformed-request
+        valid-frame-p decode-response write-line serve)
+
+(defunion response
+  (reply (body string))
+  (application-error (body string))
+  (malformed-request (body string))
+  (malformed-reply))
+
+(declaim
+  (ftype (function (string fixnum) boolean) frame-bytes-p)
+  (ftype (function (string) boolean) valid-frame-p)
+  (ftype (function (string) response) decode-response)
+  (ftype (function (response) string) encode-response)
+  (ftype (function (string) fixnum :fails io-error) write-line)
+  (ftype (function ((function (string) response)) fixnum :fails io-error) serve-loop)
+  (ftype (function ((function (string) response)) fixnum :fails io-error) serve))
+
+(defun frame-bytes-p (text index)
+  (if (= index (length text)) t
+      (let* ((byte (string-byte text index)))
+        (and (/= byte 0 10) (frame-bytes-p text (+ index 1))))))
+
+(defun valid-frame-p (text)
+  (and (<= (length text) 65536) (frame-bytes-p text 0)))
+
+(defun decode-response (text)
+  (if (= (length text) 0) (make-malformed-reply)
+      (let* ((tag (string-byte text 0))
+             (body (subseq text 1)))
+        (cond ((= tag 43) (make-reply body))
+              ((= tag 33) (make-application-error body))
+              ((= tag 63) (make-malformed-request body))
+              (t (make-malformed-reply))))))
+
+(defun encode-response (result)
+  (match result
+    ((reply (var body)) (join-strings (list "+" body)))
+    ((application-error (var body)) (join-strings (list "!" body)))
+    ((malformed-request (var body)) (join-strings (list "?" body)))
+    ((malformed-reply) (error 'invalid-worker-response))))
+
+(defun write-line (text) (try (process:respond-text text)))
+
+(defun serve-loop (handler)
+  (match (handle (read-line (mut (standard-input)) 65536)
+           ((data-failure _ _ _) (error 'invalid-worker-frame)))
+    ((none) 0)
+    ((some (var text))
+     (let* ((frame (encode-response (funcall handler text))))
+       (try (write-line frame))
+       (try (serve-loop handler))))))
+
+(defun serve (handler)
+  (process:ready)
+  (try (serve-loop handler)))

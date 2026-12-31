@@ -1,0 +1,39 @@
+(import workers:messages :as messages)
+(import formats:json :as json)
+(import formats:jsonl :as jsonl)
+
+(declaim
+  (ftype (function (string) messages:response) transform)
+  (ftype (function (json:json-value) messages:response) transform-record)
+  (ftype (function (json:json-value) messages:response) encode-result)
+  (ftype (function (string) (option json:json-value)) parse-record)
+  (ftype (function (string) (option json:json-value) :fails jsonl:jsonl-error) parse-some))
+
+(defun transform-record (record)
+  (match record
+    ((json:json-object (var members))
+     (let* ((count (length members))
+            (field (json:make-json-member "fields" (json:make-json-number (integer-to-string count))))
+            (output (json:make-json-object (list (to-sexp field)))))
+       (encode-result output)))
+    (_ (messages:make-application-error "expected-object"))))
+
+(defun encode-result (output)
+  (let* ((text (handle (json:encode output)
+                 ((json:invalid-json _ _) (error 'could-not-encode-json-result)))))
+    (messages:make-reply text)))
+
+(defun parse-record (text)
+  (handle (parse-some text)
+    ((jsonl:invalid-json-line _ _ _) (the (option json:json-value) (make-none)))
+    ((jsonl:line-input-error _ _ _) (the (option json:json-value) (make-none)))))
+
+(defun parse-some (text)
+  (make-some (try (jsonl:parse-line text 1))))
+
+(defun transform (text)
+  (match (parse-record text)
+    ((some (var record)) (transform-record record))
+    ((none) (messages:make-malformed-request "invalid-json"))))
+
+(try (messages:serve #'transform))

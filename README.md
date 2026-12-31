@@ -5,11 +5,14 @@ separate processes. Each worker has its own runtime and heap. Application
 code starts workers, sends requests, receives results, and closes workers
 through the imported library.
 
+See the [worker roadmap](ROADMAP.md) for planned message, supervision, and execution features.
+
 ## Install
 
 Install the [Homebrew Norn formula](https://github.com/lesliesrussell/homebrew-norn)
 and use snapshot `0.3.0.20261231` or later. It includes the matching
-compiler and runtime with process-worker support.
+compiler and runtime with process-worker support. For Workers
+0.1.0-dev.3, use snapshot 0.3.0.20261231.2 or later.
 
 ```sh
 brew tap lesliesrussell/norn
@@ -21,7 +24,7 @@ In an existing Norn project, run:
 ```sh
 norn add workers:process \
   --source https://github.com/lesliesrussell/norn-workers.git \
-  --version 0.1.0-dev.1
+  --version 0.1.0-dev.3
 ```
 
 The command vendors the package and pins the selected commit in `norn.lock`.
@@ -118,3 +121,91 @@ The reader operations propagate `:fails data-error`. Exit on EOF and send
 exactly one reply per request. To configure several workers concurrently,
 send each worker a setup request before receiving their setup replies.
 See the [NornPy matrix-pool example](https://github.com/lesliesrussell/nornpy/tree/main/examples/matrix-pool).
+
+## Supervise a worker
+
+Workers `0.1.0-dev.3` requires a Norn runtime with
+worker supervision support.
+
+- `(workers:status worker)` checks the child without waiting. Match its
+  `worker-status` value against `(workers:running)`,
+  `(workers:exited (var code))`, or `(workers:signaled (var signal))`.
+  A complete reply already in the socket is still available through
+  `receive` after exit.
+- `(workers:receive-within worker milliseconds)` waits for the pending
+  reply with a timeout measured from the call. The timeout must be an
+  integer from 1 through 2147483647. On timeout, it stops the child and
+  invalidates the handle with an `ETIMEDOUT` I/O error. Use plain
+  `receive` for the default five-second timeout.
+- `(workers:cancel worker)` kills and reaps the direct child, discards
+  any pending or buffered reply, and invalidates the handle. It does not
+  supervise descendants.
+
+After observing an exit, the host can close the handle or replace the
+child once any pending reply has been received. Replacement preserves the
+last state accepted by the host. If a pending receive fails, the handle
+is removed and the host can start a fresh child with its last known state.
+The library allows one pending request per worker. It performs no automatic
+retries. A timeout or cancellation gives no guarantee about side effects
+that may have happened before the child stopped.
+
+## Bounded worker pools
+
+Workers 0.1.0-dev.3 also exports `workers:pool`. A pool has a fixed
+number of slots and admits one outstanding request per live worker. It
+has no waiting queue. If every slot is busy or stopped, `submit` returns
+the typed `full` error immediately, so the producer can collect a reply
+before reading more input.
+
+```lisp
+(import workers:pool :as pool)
+
+(let* ((slots (try (pool:open "./worker" 2 0)))
+       (a (try (pool:submit (mut slots) 20)))
+       (b (try (pool:submit (mut slots) 22))))
+  (prin1 (try (pool:collect (mut slots) a 5000))) (terpri)
+  (prin1 (try (pool:collect (mut slots) b 5000))) (terpri)
+  (pool:close (mut slots))
+  0)
+```
+
+`open` takes the worker executable, pool width, and initial fixnum state
+for each worker. If startup fails partway through, it closes workers it
+already started. Keep the returned array as pool storage and access its
+entries through the pool API.
+
+`submit` returns a slot index. Keep that index until you collect or
+cancel the job. The host controls result order by choosing which index
+to collect. `collect` waits on that slot for the specified number of
+milliseconds. A timeout or broken connection stops the slot and reports
+`worker-io` with the slot index and underlying I/O error. Other slots
+remain available.
+
+`cancel` stops a particular slot. `restart` takes a stopped slot index
+and an executable, then starts it with the last state the host accepted
+for that slot. The original request is never replayed automatically.
+`close` closes all remaining workers and discards outstanding replies.
+
+## Bounded text messages
+
+`workers:messages` adds line-framed text in 0.1.0-dev.3. Use
+`pool:submit-message` and `pool:collect-message` with the same pool slots,
+deadline, cancellation and restart operations. Keep text and fixnum
+requests on workers that implement the corresponding protocol. Text
+messages leave a slot's fixnum state unchanged. Include any application
+state in the message when the worker needs it.
+
+A frame has at most 65,536 bytes excluding the newline delimiter. Raw NUL
+and LF bytes are rejected. JSON can carry these characters as escapes.
+One byte of a reply frame identifies the response, leaving at most
+65,535 bytes for the body.
+
+A worker uses `messages:serve` with a callback from `string` to
+`messages:response`. It can return `make-reply`,
+`make-application-error`, or `make-malformed-request`, each with a
+string body. The host also sees `malformed-reply` if the peer sends an
+unknown or missing response tag. Socket errors and deadlines continue to
+use the pool's typed `worker-io` error. An application that needs strings,
+records or lists can use its own codec on both sides. The
+[JSON Lines example](examples/jsonl-pipeline) uses Norn Formats and a
+typed JSON value at the worker boundary.

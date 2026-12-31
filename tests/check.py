@@ -3,12 +3,14 @@ import argparse
 import errno
 from pathlib import Path
 import os
+import shutil
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/src"
-VERSION = "0.1.0-dev.2"
+VERSION = "0.1.0-dev.3"
 
 MANAGED = """
 (import workers:process :as workers)
@@ -40,6 +42,107 @@ PULL_HOST = """
   (prin1 (try (workers:call worker 2))) (terpri)
   (prin1 (try (workers:call worker -5))) (terpri)
   (try (workers:close worker)))
+"""
+
+SUPERVISION = """
+(import workers:process :as workers)
+(declaim
+  (ftype (function (workers:worker fixnum) fixnum :fails io-error) wait-exit)
+  (ftype (function (workers:worker) fixnum :fails io-error) running-code))
+(defun running-code (worker)
+  (match (try (workers:status worker)) ((workers:running) 1) (_ 0)))
+(defun wait-exit (worker attempts)
+  (if (= attempts 0) (error 'worker-did-not-exit)
+      (match (try (workers:status worker))
+        ((workers:running) (try (wait-exit worker (- attempts 1))))
+        ((workers:exited (var code)) code)
+        ((workers:signaled (var signal)) (- signal)))))
+(let* ((args (command-line-arguments))
+       (ended (try (workers:start (first args) 0)))
+       (killed (try (workers:start (second args) 0)))
+       (slow (try (workers:start (third args) 0)))
+       (limited (try (workers:start (third args) 0)))
+       (healthy (try (workers:start (first (rest (rest (rest args)))) 0))))
+  (try (workers:send ended 0))
+  (prin1 (try (wait-exit ended 1000000))) (terpri)
+  (prin1 (try (wait-exit ended 1))) (terpri)
+  (prin1 (try (workers:receive ended))) (terpri)
+  (try (workers:replace ended (first (rest (rest (rest args))))))
+  (prin1 (try (workers:call ended 2))) (terpri)
+  (try (workers:close ended))
+  (try (workers:send killed 0))
+  (prin1 (try (wait-exit killed 1000000))) (terpri)
+  (try (workers:close killed))
+  (try (workers:send slow 0))
+  (prin1 (match (try (workers:status slow))
+           ((workers:running) 1) (_ 0))) (terpri)
+  (try (workers:cancel slow))
+  (prin1 (handle (workers:receive slow)
+           ((io-failure _ (var code)) code))) (terpri)
+  (try (workers:send limited 0))
+  (prin1 (handle (workers:receive-within limited 0)
+           ((io-failure _ (var code)) code))) (terpri)
+  (prin1 (handle (workers:receive-within limited 40)
+           ((io-failure _ (var code)) code))) (terpri)
+  (prin1 (handle (running-code limited)
+           ((io-failure _ (var code)) code))) (terpri)
+  (try (workers:send healthy 3))
+  (prin1 (try (workers:receive-within healthy 5000))) (terpri)
+  (try (workers:close healthy)))
+"""
+
+POOL_START = """
+(import workers:pool :as pool)
+(declaim (ftype (function (string) fixnum :fails pool:pool-error) check-start))
+(defun check-start (executable)
+  (let* ((slots (try (pool:open executable 2 0))))
+    (pool:close (mut slots))
+    0))
+(prin1 (handle (check-start (first (command-line-arguments)))
+         ((pool:worker-io (var index) _) index)
+         (_ (error 'unexpected-pool-error))))
+(terpri)
+"""
+
+POOL = """
+(import workers:pool :as pool)
+(let* ((args (command-line-arguments))
+       (executable (first args))
+       (slots (try (pool:open executable 2 10)))
+       (a (try (pool:submit (mut slots) 2)))
+       (b (try (pool:submit (mut slots) 3))))
+  (prin1 (handle (pool:submit (mut slots) 100)
+           ((pool:full) -1)
+           (_ (error 'unexpected-pool-error)))) (terpri)
+  (prin1 (try (pool:collect (mut slots) b 5000))) (terpri)
+  (prin1 (try (pool:collect (mut slots) a 5000))) (terpri)
+  (let* ((failed (try (pool:submit (mut slots) 9223372036854775807)))
+         (healthy (try (pool:submit (mut slots) 4))))
+    (prin1 (handle (pool:collect (mut slots) failed 5000)
+             ((pool:worker-io (var index) _) index)
+             (_ (error 'unexpected-pool-error)))) (terpri)
+    (prin1 (try (pool:collect (mut slots) healthy 5000))) (terpri)
+    (prin1 (handle (pool:restart (mut slots) failed "/usr/bin/true")
+             ((pool:worker-io (var index) _) index)
+             (_ (error 'unexpected-pool-error)))) (terpri)
+    (try (pool:restart (mut slots) failed executable))
+    (let* ((index (try (pool:submit (mut slots) 7))))
+      (prin1 (try (pool:collect (mut slots) index 5000))) (terpri)))
+  (let* ((index (try (pool:submit (mut slots) 100))))
+    (try (pool:cancel (mut slots) index))
+    (try (pool:restart (mut slots) index executable))
+    (let* ((reused (try (pool:submit (mut slots) 1))))
+      (prin1 (try (pool:collect (mut slots) reused 5000))) (terpri)))
+  (try (pool:cancel (mut slots) a))
+  (try (pool:restart (mut slots) a (second args)))
+  (let* ((slow (try (pool:submit (mut slots) 0)))
+         (healthy (try (pool:submit (mut slots) 1))))
+    (prin1 (handle (pool:collect (mut slots) slow 40)
+             ((pool:worker-io _ (io-failure _ (var code))) code)
+             (_ (error 'unexpected-pool-error)))) (terpri)
+    (prin1 (try (pool:collect (mut slots) healthy 5000))) (terpri))
+  (pool:close (mut slots))
+  0)
 """
 
 HOST = """
@@ -93,8 +196,9 @@ def check(directory, norn, compiler, source):
     installed = run(norn, "add", "workers:process", "--source", upstream,
                     "--version", VERSION, cwd=directory)
     assert "(import workers:process :as process)" in installed.stdout, installed
+    run(norn, "add", "workers:pool", "--source", upstream, "--version", VERSION, cwd=directory)
     lock = (directory / "norn.lock").read_text()
-    assert '0.1.0-dev.2' in lock and "workers" in lock, lock
+    assert '0.1.0-dev.3' in lock and "workers" in lock, lock
     upstream.rename(upstream.with_name("upstream-unavailable"))
     src = directory / "src"
     src.mkdir()
@@ -107,6 +211,9 @@ def check(directory, norn, compiler, source):
         "host": HOST,
         "pull": PULL,
         "pull-host": PULL_HOST,
+        "supervision": SUPERVISION,
+        "pool": POOL,
+        "pool-start": POOL_START,
     }.items():
         source_file = src / f"{name}.norn"
         source_file.write_text(source)
@@ -118,6 +225,39 @@ def check(directory, norn, compiler, source):
     assert list(map(int, result.stdout.splitlines())) == expected, result
     assert "overflow" in result.stderr, result
     assert run(outputs["pull-host"], outputs["pull"]).stdout == "12\n9\n"
+    fixtures = []
+    for name, command in [
+        ("exit-worker", "printf '42\\n'; exit 7"),
+        ("signal-worker", "kill -TERM $$"),
+        ("slow-worker", "exec /bin/sleep 30"),
+    ]:
+        path = directory / name
+        path.write_text("#!/bin/sh\n" + "printf 'NORN-WORKER-1\\n'\n"
+                        + "read -r state input\n" + command + "\n")
+        path.chmod(0o755)
+        fixtures.append(path)
+    started = time.monotonic()
+    result = run(outputs["supervision"], *fixtures, outputs["worker"])
+    assert time.monotonic() - started < 4, "custom deadline exceeded the test budget"
+    expected = [7, 7, 42, 44, -15, 1, errno.ESRCH, errno.EINVAL,
+                errno.ETIMEDOUT, errno.ESRCH, 3]
+    assert list(map(int, result.stdout.splitlines())) == expected, result
+    result = run(outputs["pool"], outputs["worker"], fixtures[-1])
+    assert list(map(int, result.stdout.splitlines())) == [
+        -1, 13, 12, 0, 17, 0, 19, 20, errno.ETIMEDOUT, 18
+    ], result
+    partial = directory / "partial-start"
+    partial.write_text("""#!/bin/sh
+if ! mkdir first-worker 2>/dev/null; then exit 7; fi
+printf 'NORN-WORKER-1\\n'
+while read -r state input; do :; done
+touch first-worker/closed
+""")
+    partial.chmod(0o755)
+    assert run(outputs["pool-start"], partial, cwd=directory).stdout == "1\n"
+    assert (directory / "first-worker/closed").is_file()
+    print("Pool admission, collection order, timeout isolation, restart, and startup rollback passed.")
+    print("Worker status, buffered reply after exit, replacement, cancellation, and deadlines passed.")
     print("norn add vendored workers:process. Offline build, concurrent requests, replacement, and failure isolation passed.")
 
 
@@ -125,9 +265,22 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--norn", default="norn")
     parser.add_argument("--nornc", default="nornc")
-    parser.add_argument("--source", default=str(ROOT))
+    parser.add_argument("--source", help="test an existing tagged Git source")
     args = parser.parse_args()
     norn = str(Path(args.norn).resolve()) if os.sep in args.norn else args.norn
     nornc = str(Path(args.nornc).resolve()) if os.sep in args.nornc else args.nornc
     with tempfile.TemporaryDirectory(prefix="norn-workers-test-", dir="/tmp") as temporary:
-        check(Path(temporary).resolve(), norn, nornc, args.source)
+        directory = Path(temporary).resolve()
+        source = args.source
+        if source is None:
+            fixture = directory / "fixture"
+            shutil.copytree(ROOT / "libraries", fixture / "libraries")
+            shutil.copy2(ROOT / "norn.project", fixture / "norn.project")
+            run("git", "init", "-q", cwd=fixture)
+            run("git", "add", ".", cwd=fixture)
+            run("git", "-c", "user.name=Workers test", "-c",
+                "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+                "commit", "-qm", "Worker fixture", cwd=fixture)
+            run("git", "-c", "tag.gpgsign=false", "tag", f"v{VERSION}", cwd=fixture)
+            source = str(fixture)
+        check(directory, norn, nornc, source)

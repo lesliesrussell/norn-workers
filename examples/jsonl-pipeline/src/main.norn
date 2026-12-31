@@ -1,0 +1,102 @@
+(import workers:pool :as pool)
+(import workers:messages :as messages)
+(import formats:json :as json)
+
+(defunion pipeline-error
+  (restart-error (slot fixnum) (cause io-error))
+  (output-error (cause io-error)))
+(declaim
+  (ftype (function ((mut (array-of sexp)) string fixnum) fixnum :fails pipeline-error) run)
+  (ftype (function ((mut (array-of sexp)) (mut (array-of fixnum)) string fixnum) fixnum :fails pipeline-error) fill)
+  (ftype (function ((mut (array-of sexp)) (array-of fixnum) string fixnum fixnum fixnum) fixnum :fails pipeline-error) drain)
+  (ftype (function ((mut (array-of sexp)) (mut (array-of fixnum)) string fixnum) fixnum :fails pipeline-error) batches)
+  (ftype (function ((mut (array-of sexp)) string string) fixnum :fails pipeline-error) submit)
+  (ftype (function ((mut (array-of sexp)) string fixnum fixnum) string :fails pipeline-error) collect)
+  (ftype (function (messages:response) string) result-line)
+  (ftype (function (string) string) validate-result)
+  (ftype (function (string) string :fails json:json-error) parse-result)
+  (ftype (function (string) fixnum :fails pipeline-error) write-result)
+  (ftype (function ((mut (array-of sexp)) fixnum string) fixnum :fails pipeline-error) restart))
+
+(defun parse-result (text)
+  (match (try (json:parse text))
+    ((json:json-object _) text)
+    (_ "{\"error\":\"invalid-reply\"}")))
+
+(defun validate-result (text)
+  (handle (parse-result text)
+    ((json:invalid-json _ _) "{\"error\":\"invalid-reply\"}")))
+
+(defun result-line (response)
+  (match response
+    ((messages:reply (var body)) (validate-result body))
+    ((messages:application-error _) "{\"error\":\"application-error\"}")
+    ((messages:malformed-request _) "{\"error\":\"invalid-json\"}")
+    ((messages:malformed-reply) "{\"error\":\"invalid-reply\"}")))
+
+(defun write-result (text)
+  (handle (messages:write-line text)
+    ((io-failure (var path) (var code)) (fail (make-output-error (make-io-failure path code))))))
+
+(defun restart ((mut slots) index executable)
+  (handle (pool:restart (mut slots) index executable)
+    ((pool:worker-io (var failed) (var cause)) (fail (make-restart-error failed cause)))
+    (_ (error 'pool-restart-invariant))))
+
+(defun submit ((mut slots) executable text)
+  (handle (pool:submit-message (mut slots) text)
+    ((pool:invalid-message) -1)
+    ((pool:worker-io (var index) _)
+     (try (restart (mut slots) index executable))
+     -2)
+    (_ (error 'pool-admission-invariant))))
+
+(declaim (ftype (function ((mut (array-of sexp)) fixnum fixnum) string :fails pool:pool-error) receive-line))
+(defun receive-line ((mut slots) index timeout)
+  (result-line (try (pool:collect-message (mut slots) index timeout))))
+
+(defun collect ((mut slots) executable index timeout)
+  (cond ((= index -1) "{\"error\":\"invalid-frame\"}")
+        ((= index -2) "{\"error\":\"worker-send-failed\"}")
+        (t (handle (receive-line (mut slots) index timeout)
+             ((pool:worker-io (var failed) _)
+              (try (restart (mut slots) failed executable))
+              "{\"error\":\"worker-lost\"}")
+             (_ (error 'pool-collection-invariant))))))
+
+(defun fill ((mut slots) (mut pending) executable index)
+  (if (= index (length pending)) index
+      (match (handle (read-line (mut (standard-input)) 65536)
+               ((data-failure _ _ _) (error 'pipeline-input-failed)))
+        ((none) index)
+        ((some (var text))
+         (let* ((slot (try (submit (mut slots) executable text))))
+           (setf (aref pending index) slot)
+           (try (fill (mut slots) (mut pending) executable (+ index 1))))))))
+
+(defun drain ((mut slots) pending executable timeout index count)
+  (if (= index count) 0
+      (let* ((slot (aref pending index))
+             (text (try (collect (mut slots) executable slot timeout))))
+        (try (write-result text))
+        (try (drain (mut slots) pending executable timeout (+ index 1) count)))))
+
+(defun batches ((mut slots) (mut pending) executable timeout)
+  (let* ((count (try (fill (mut slots) (mut pending) executable 0)))
+         (width (length pending)))
+    (try (drain (mut slots) pending executable timeout 0 count))
+    (if (< count width) 0 (try (batches (mut slots) (mut pending) executable timeout)))))
+
+(defun run ((mut slots) executable timeout)
+  (let* ((pending (make-array (length slots) :element-type 'fixnum)))
+    (try (batches (mut slots) (mut pending) executable timeout))
+    0))
+
+(let* ((args (command-line-arguments))
+       (executable (first args))
+       (width (try (parse-integer (second args))))
+       (timeout (try (parse-integer (third args))))
+       (slots (try (pool:open executable width 0))))
+  (try (run (mut slots) executable timeout))
+  (pool:close (mut slots))
+  0)

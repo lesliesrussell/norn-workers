@@ -1,4 +1,6 @@
 (package workers
-  (version "0.1.0-dev.2")
+  (version "0.1.0-dev.3")
   (public-modules
-    (process (process process))))
+    (process (process process))
+    (pool (pool pool))
+    (messages (messages messages))))

@@ -1,14 +1,21 @@
 (export worker start send receive call replace close serve
         ready request-end-p read-request respond
-        job job-state job-input)
+        job job-state job-input send-text receive-text respond-text
+        status cancel receive-within worker-status running exited signaled)
 
 (defstruct worker (id fixnum))
 (defstruct job (state fixnum) (input fixnum))
+(defunion worker-status (running) (exited (code fixnum)) (signaled (signal fixnum)))
 
 (declaim
   (ftype (function (string fixnum) worker :fails io-error) start)
   (ftype (function (worker fixnum) fixnum :fails io-error) send call)
-  (ftype (function (worker) fixnum :fails io-error) receive close)
+  (ftype (function (worker) fixnum :fails io-error) receive close cancel)
+  (ftype (function (worker fixnum) fixnum :fails io-error) receive-within)
+  (ftype (function (worker string) fixnum :fails io-error) send-text)
+  (ftype (function (worker fixnum) string :fails io-error) receive-text)
+  (ftype (function (string) fixnum :fails io-error) respond-text)
+  (ftype (function (worker) worker-status :fails io-error) status)
   (ftype (function (worker string) fixnum :fails io-error) replace)
   (ftype (function ((function (fixnum fixnum) fixnum)) fixnum) serve)
   (ftype (function () fixnum) ready)
@@ -28,6 +35,20 @@
 
 (defun send (worker input) (try (request "t" (worker-id worker) input "")))
 (defun receive (worker) (try (request "v" (worker-id worker) 0 "")))
+(defun receive-within (worker milliseconds)
+  (try (request "w" (worker-id worker) milliseconds "")))
+(defun send-text (worker text) (try (request "T" (worker-id worker) 0 text)))
+(defun receive-text (worker milliseconds)
+  (try (%worker-text-request
+         (join-strings (list "V " (integer-to-string (worker-id worker)) " "
+                             (integer-to-string milliseconds) " ")))))
+(defun respond-text (text) (try (request "O" 0 0 text)))
+(defun status (worker)
+  (let* ((result (try (request "i" (worker-id worker) 0 ""))))
+    (cond ((= result 256) (make-running))
+          ((< result 0) (make-signaled (- result)))
+          (t (make-exited result)))))
+(defun cancel (worker) (try (request "k" (worker-id worker) 0 "")))
 (defun call (worker input)
   (try (send worker input))
   (try (receive worker)))
