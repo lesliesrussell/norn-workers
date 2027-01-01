@@ -2,7 +2,7 @@
 (import (workers messages messages) :as messages)
 
 (export pool-error invalid-width invalid-slot full wrong-phase invalid-timeout worker-io
-        invalid-message open submit collect submit-message collect-message cancel restart close)
+        invalid-message open submit collect submit-message collect-message cancel restart close capacity)
 
 (defstruct slot (worker process:worker) (state fixnum) (phase fixnum))
 (defunion pool-error
@@ -23,6 +23,8 @@
   (ftype (function ((mut (array-of sexp)) fixnum) fixnum :fails pool-error) cancel)
   (ftype (function ((mut (array-of sexp)) fixnum string) fixnum :fails pool-error) restart)
   (ftype (function ((mut (array-of sexp))) fixnum) close)
+  (ftype (function ((array-of sexp) fixnum fixnum) fixnum) count-live)
+  (ftype (function ((array-of sexp)) fixnum) capacity)
   (ftype (function ((array-of sexp) fixnum) slot) entry-at)
   (ftype (function ((array-of sexp) fixnum) slot :fails pool-error) checked-slot)
   (ftype (function ((array-of sexp) fixnum) fixnum :fails pool-error) idle-index)
@@ -147,3 +149,11 @@
 (defun close ((mut slots))
   (let* ((count (length slots)))
     (close-prefix (mut slots) count)))
+
+(defun count-live (slots index count)
+  (if (= index (length slots)) count
+      (count-live slots (+ index 1)
+                  (if (= (slot-phase (entry-at slots index)) 2) count (+ count 1)))))
+
+(defun capacity (slots)
+  (count-live slots 0 0))

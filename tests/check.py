@@ -10,7 +10,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/src"
-VERSION = "0.1.0-dev.3"
+VERSION = "0.1.0-dev.4"
 
 MANAGED = """
 (import workers:process :as workers)
@@ -89,6 +89,48 @@ SUPERVISION = """
   (try (workers:send healthy 3))
   (prin1 (try (workers:receive-within healthy 5000))) (terpri)
   (try (workers:close healthy)))
+"""
+
+SUPERVISOR = """
+(import workers:pool :as pool)
+(import workers:supervisor :as supervisor)
+(declaim
+  (ftype (function (supervisor:recovery) fixnum) result-code)
+  (ftype (function (supervisor:policy) fixnum :fails supervisor:supervisor-error) open-too-wide))
+(defun open-too-wide (settings)
+  (let* ((slots (try (supervisor:open settings 3 10))))
+    (pool:close (mut slots))
+    0))
+(defun result-code (result)
+  (match result
+    ((supervisor:waiting (var until)) until)
+    ((supervisor:restarted (var used)) used)
+    ((supervisor:exhausted (var used)) (- used))))
+(let* ((executable (first (command-line-arguments)))
+       (settings (try (supervisor:configure executable 2 1 20 100)))
+       (slots (try (supervisor:open settings 2 10)))
+       (state (supervisor:restart-state slots))
+       (failed (try (pool:submit (mut slots) 9223372036854775807)))
+       (peer (try (pool:submit (mut slots) 3))))
+  (prin1 (handle (open-too-wide (try (supervisor:configure "/missing-worker" 2 1 20 100)))
+           ((supervisor:invalid-width (var width)) width)
+           (_ (error 'expected-width-rejection)))) (terpri)
+  (handle (pool:collect (mut slots) failed 5000)
+    ((pool:worker-io _ _) 0)
+    (_ (error 'expected-worker-exit)))
+  (prin1 (result-code (try (supervisor:recover (mut slots) (mut state) settings failed 100)))) (terpri)
+  (prin1 (try (pool:collect (mut slots) peer 5000))) (terpri)
+  (prin1 (result-code (try (supervisor:recover (mut slots) (mut state) settings failed 119)))) (terpri)
+  (prin1 (result-code (try (supervisor:recover (mut slots) (mut state) settings failed 120)))) (terpri)
+  (let* ((again (try (pool:submit (mut slots) 9223372036854775807))))
+    (handle (pool:collect (mut slots) again 5000)
+      ((pool:worker-io _ _) 0)
+      (_ (error 'expected-worker-exit)))
+    (prin1 (result-code (try (supervisor:recover (mut slots) (mut state) settings again 140)))) (terpri))
+  (let* ((index (try (pool:submit (mut slots) 4))))
+    (prin1 (try (pool:collect (mut slots) index 5000))) (terpri))
+  (pool:close (mut slots))
+  0)
 """
 
 POOL_START = """
@@ -197,8 +239,9 @@ def check(directory, norn, compiler, source):
                     "--version", VERSION, cwd=directory)
     assert "(import workers:process :as process)" in installed.stdout, installed
     run(norn, "add", "workers:pool", "--source", upstream, "--version", VERSION, cwd=directory)
+    run(norn, "add", "workers:supervisor", "--source", upstream, "--version", VERSION, cwd=directory)
     lock = (directory / "norn.lock").read_text()
-    assert '0.1.0-dev.3' in lock and "workers" in lock, lock
+    assert '0.1.0-dev.4' in lock and "workers" in lock, lock
     upstream.rename(upstream.with_name("upstream-unavailable"))
     src = directory / "src"
     src.mkdir()
@@ -214,6 +257,7 @@ def check(directory, norn, compiler, source):
         "supervision": SUPERVISION,
         "pool": POOL,
         "pool-start": POOL_START,
+        "supervisor": SUPERVISOR,
     }.items():
         source_file = src / f"{name}.norn"
         source_file.write_text(source)
@@ -256,6 +300,8 @@ touch first-worker/closed
     partial.chmod(0o755)
     assert run(outputs["pool-start"], partial, cwd=directory).stdout == "1\n"
     assert (directory / "first-worker/closed").is_file()
+    assert run(outputs["supervisor"], outputs["worker"]).stdout == "3\n120\n13\n120\n1\n-1\n17\n"
+    print("Supervisor deadlines, restart budget, peer availability, and no replay passed.")
     print("Pool admission, collection order, timeout isolation, restart, and startup rollback passed.")
     print("Worker status, buffered reply after exit, replacement, cancellation, and deadlines passed.")
     print("norn add vendored workers:process. Offline build, concurrent requests, replacement, and failure isolation passed.")

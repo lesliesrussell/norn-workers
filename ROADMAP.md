@@ -25,7 +25,8 @@ retry or restart, since an interrupted job may already have had side
 effects. The pool now exposes fixed-width admission, immediate backpressure,
 and explicit per-slot restart from the last accepted state. There is no
 internal waiting queue. The streaming example exercises these semantics with a producer that
-reads at most one batch ahead.
+reads at most one batch ahead. The development supervisor schedules
+per-slot restarts with a capped delay and a lifetime attempt budget.
 
 ## 3. State and replacement
 

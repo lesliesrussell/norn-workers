@@ -29,7 +29,7 @@ for line in sys.stdin:
             if time.monotonic() >= until:
                 sys.exit(90)
             time.sleep(.01)
-    if job == "crash":
+    if job in ("crash", "crash-again"):
         sys.exit(12)
     if job == "bad-reply":
         print("bad-tag", flush=True)
@@ -71,7 +71,7 @@ def check_supervision(directory):
     host = subprocess.Popen([ROOT / "main", worker, "2", "5000"], cwd=directory,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     output = host.stdout.fileno()
-    jobs = ["slow", "peer", "crash", "peer-again", "replacement", "bad-reply", "bad-body"]
+    jobs = ["slow", "peer", "crash", "peer-again", "replacement", "bad-reply", "crash-again", "peer-still", "bad-body"]
     try:
         host.stdin.write(b"".join(json.dumps({"id": j}).encode() + b"\n" for j in jobs))
         host.stdin.flush()
@@ -94,13 +94,14 @@ def check_supervision(directory):
         assert actual == [
             {"id": "slow"}, {"id": "peer"}, {"error": "worker-lost"},
             {"id": "peer-again"}, {"id": "replacement"}, {"error": "invalid-reply"},
+            {"error": "restart-exhausted"}, {"id": "peer-still"},
             {"error": "invalid-reply"},
         ], actual
         admissions = [row.split() for row in seen.read_text().splitlines()]
         assert sorted(job for job, _ in admissions) == sorted(jobs), admissions
         pids = dict(admissions)
-        assert pids["peer"] == pids["peer-again"], pids
-        assert pids["crash"] != pids["replacement"], pids
+        assert pids["peer"] == pids["peer-again"] == pids["peer-still"] == pids["bad-body"], pids
+        assert pids["crash"] != pids["replacement"] == pids["crash-again"], pids
     finally:
         if host.poll() is None:
             host.kill()

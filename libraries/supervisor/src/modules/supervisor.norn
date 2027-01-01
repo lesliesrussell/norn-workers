@@ -1,0 +1,108 @@
+(import (workers pool pool) :as pool)
+
+(export policy configure open restart-state recover
+        recovery waiting restarted exhausted
+        supervisor-error invalid-policy invalid-width start-failed invalid-state invalid-recovery)
+
+(defstruct policy (executable string) (max-workers fixnum) (limit fixnum)
+                  (base fixnum) (ceiling fixnum))
+(defunion recovery
+  (waiting (until fixnum))
+  (restarted (attempts fixnum))
+  (exhausted (attempts fixnum)))
+(defunion supervisor-error
+  (invalid-policy)
+  (invalid-width (width fixnum))
+  (start-failed (slot fixnum) (cause io-error))
+  (invalid-state)
+  (invalid-recovery (slot fixnum)))
+
+(declaim
+  (ftype (function (string fixnum fixnum fixnum fixnum) policy :fails supervisor-error) configure)
+  (ftype (function (policy fixnum fixnum) (array-of sexp) :fails supervisor-error) open)
+  (ftype (function ((array-of sexp)) (array-of fixnum)) restart-state)
+  (ftype (function ((mut (array-of sexp)) (mut (array-of fixnum)) policy fixnum fixnum)
+                  recovery :fails supervisor-error) recover)
+  (ftype (function (fixnum fixnum fixnum) fixnum) backoff)
+  (ftype (function ((mut (array-of sexp)) policy fixnum) boolean :fails pool:pool-error) start-slot)
+  (ftype (function ((mut (array-of sexp)) policy fixnum) boolean :fails supervisor-error) try-start)
+  (ftype (function (policy fixnum fixnum) fixnum) deadline)
+  (ftype (function ((mut (array-of sexp)) (mut (array-of fixnum)) policy fixnum fixnum)
+                  recovery :fails supervisor-error) recover-slot)
+  (ftype (function ((mut (array-of sexp)) (mut (array-of fixnum)) policy fixnum fixnum fixnum)
+                  recovery :fails supervisor-error) attempt))
+
+(defun configure (executable max-workers limit base ceiling)
+  (if (or (<= max-workers 0) (< limit 0) (< base 0) (< ceiling base) (> ceiling 2147483647))
+      (fail (make-invalid-policy))
+      (make-policy executable max-workers limit base ceiling)))
+
+(defun open (settings width initial-state)
+  (if (or (<= width 0) (> width (policy-max-workers settings)))
+      (fail (make-invalid-width width))
+      (handle (pool:open (policy-executable settings) width initial-state)
+        ((pool:worker-io (var slot) (var cause))
+         (fail (make-start-failed slot cause)))
+        (_ (fail (make-invalid-width width))))))
+
+;; Adjacent words store the number of attempts and the next deadline.
+;; A deadline of -1 means that no restart is scheduled.
+(defun restart-state (slots)
+  (let* ((width (length slots))
+         (state (make-array (* 2 width) :element-type 'fixnum :initial-element -1)))
+    (dotimes (index width)
+      (setf (aref state (* 2 index)) 0))
+    state))
+
+(defun backoff (attempts milliseconds ceiling)
+  (if (or (= attempts 0) (= milliseconds 0) (>= milliseconds ceiling))
+      milliseconds
+      (backoff (- attempts 1) (min ceiling (* 2 milliseconds)) ceiling)))
+
+(defun deadline (settings attempts now)
+  (+ now (backoff attempts (policy-base settings) (policy-ceiling settings))))
+
+(defun start-slot ((mut slots) settings index)
+  (try (pool:restart (mut slots) index (policy-executable settings)))
+  t)
+
+(defun try-start ((mut slots) settings index)
+  (handle (start-slot (mut slots) settings index)
+    ((pool:worker-io _ _) nil)
+    (_ (fail (make-invalid-recovery index)))))
+
+(defun attempt ((mut slots) (mut state) settings index now used)
+  (let* ((at (* 2 index))
+         (next (+ used 1))
+         (started (try (try-start (mut slots) settings index))))
+    (setf (aref state at) next)
+    (if started
+        (progn
+          (setf (aref state (+ at 1)) -1)
+          (make-restarted next))
+        (if (>= next (policy-limit settings))
+            (progn
+              (setf (aref state (+ at 1)) -1)
+              (make-exhausted next))
+            (let* ((due (deadline settings next now)))
+              (setf (aref state (+ at 1)) due)
+              (make-waiting due))))))
+
+(defun recover-slot ((mut slots) (mut state) settings index now)
+  (let* ((at (* 2 index))
+         (used (aref state at))
+         (scheduled (aref state (+ at 1)))
+         (due (if (= scheduled -1) (deadline settings used now) scheduled)))
+    (cond ((>= used (policy-limit settings)) (make-exhausted used))
+          ((< now due)
+           (setf (aref state (+ at 1)) due)
+           (make-waiting due))
+          (t (try (attempt (mut slots) (mut state) settings index now used))))))
+
+(defun recover ((mut slots) (mut state) settings index now)
+  (let* ((width (length slots)))
+    (if (or (> width (policy-max-workers settings))
+            (< index 0) (>= index width) (/= (length state) (* 2 width))
+            (< now 0) (> now (- 9223372036854775807 (policy-ceiling settings))))
+        (fail (make-invalid-state))
+        (try (recover-slot (mut slots) (mut state) settings index now)))))

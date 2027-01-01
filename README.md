@@ -12,7 +12,7 @@ See the [worker roadmap](ROADMAP.md) for planned message, supervision, and execu
 Install the [Homebrew Norn formula](https://github.com/lesliesrussell/homebrew-norn)
 and use snapshot `0.3.0.20261231` or later. It includes the matching
 compiler and runtime with process-worker support. For Workers
-0.1.0-dev.3, use snapshot 0.3.0.20261231.2 or later.
+0.1.0-dev.4, use snapshot 0.3.0.20261231.2 or later.
 
 ```sh
 brew tap lesliesrussell/norn
@@ -24,7 +24,7 @@ In an existing Norn project, run:
 ```sh
 norn add workers:process \
   --source https://github.com/lesliesrussell/norn-workers.git \
-  --version 0.1.0-dev.3
+  --version 0.1.0-dev.4
 ```
 
 The command vendors the package and pins the selected commit in `norn.lock`.
@@ -209,3 +209,23 @@ use the pool's typed `worker-io` error. An application that needs strings,
 records or lists can use its own codec on both sides. The
 [JSON Lines example](examples/jsonl-pipeline) uses Norn Formats and a
 typed JSON value at the worker boundary.
+
+## Restart policies
+
+`workers:supervisor` provides restart policies in Workers 0.1.0-dev.4. Configure
+an executable, maximum worker count, per-slot attempt budget, initial
+delay, and maximum delay with `supervisor:configure`. Use
+`supervisor:open` to reject an oversized pool before spawning children.
+The cap is per pool. Recovery starts one replacement synchronously in a
+stopped slot whose previous direct child has been reaped. Allocate the counters and deadlines once with
+`supervisor:restart-state`. After the pool reports a failed slot, keep the
+failed job result and call `supervisor:recover` with that slot and a
+monotonic millisecond timestamp from the application.
+
+The result reports `waiting` with an absolute deadline, `restarted` with
+the number of attempts used, or `exhausted` with the final count. The
+caller can drain healthy slots before calling again at the deadline.
+There is at most one startup attempt per call. A successful startup does
+not reset the slot's lifetime attempt budget. The policy does not submit
+or replay a job. The arrays returned by the pool and supervisor are
+owned storage and should be accessed through their respective APIs.
