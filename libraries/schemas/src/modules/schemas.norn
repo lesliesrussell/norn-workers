@@ -1,0 +1,25 @@
+(import (workers pool pool) :as pool)
+(import (workers messages messages) :as messages)
+
+(export verify schema-error mismatch handshake-failed)
+(defunion schema-error (mismatch (slot fixnum)) (handshake-failed (slot fixnum)))
+(declaim
+  (ftype (function ((mut (array-of sexp)) fixnum string string fixnum)
+                   fixnum :fails schema-error) verify)
+  (ftype (function ((mut (array-of sexp)) fixnum string fixnum)
+                   boolean :fails pool:pool-error) exchange))
+
+(defun exchange ((mut slots) index frame timeout)
+  (try (pool:submit-message-to (mut slots) index frame))
+  (match (try (pool:collect-message (mut slots) index timeout))
+    ((messages:reply (var body)) (string= body frame))
+    (_ nil)))
+
+(defun verify ((mut slots) index request-id reply-id timeout)
+  (let* ((frame (messages:schema-frame request-id reply-id))
+         (compatible (handle (exchange (mut slots) index frame timeout)
+                       (_ (fail (make-handshake-failed index))))))
+    (if compatible 0
+        (progn
+          (handle (pool:cancel (mut slots) index) (_ 0))
+          (fail (make-mismatch index))))))

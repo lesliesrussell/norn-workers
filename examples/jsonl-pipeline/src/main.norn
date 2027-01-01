@@ -2,6 +2,7 @@
 (import workers:messages :as messages)
 (import formats:json :as json)
 (import workers:supervisor :as supervisor)
+(import workers:schemas :as schemas)
 
 (defunion pipeline-error
   (supervisor-failure (slot fixnum))
@@ -39,11 +40,27 @@
   (handle (messages:write-line text)
     ((io-failure (var path) (var code)) (fail (make-output-error (make-io-failure path code))))))
 
+(declaim
+  (ftype (function ((mut (array-of sexp)) fixnum) fixnum :fails schemas:schema-error) verify-slot)
+  (ftype (function ((mut (array-of sexp)) fixnum) fixnum :fails schemas:schema-error) verify-all))
+
+(defun verify-slot ((mut slots) index)
+  (try (schemas:verify (mut slots) index "json-object/v1" "field-count/v1" 1000)))
+
+(defun verify-all ((mut slots) index)
+  (if (= index (length slots)) 0
+      (progn
+        (try (verify-slot (mut slots) index))
+        (try (verify-all (mut slots) (+ index 1))))))
+
 (defun recover ((mut slots) (mut state) settings index)
   ;; This CLI uses immediate recovery with a finite budget.
   (match (handle (supervisor:recover (mut slots) (mut state) settings index 0)
            (_ (fail (make-supervisor-failure index))))
-    ((supervisor:restarted _) t)
+    ((supervisor:restarted _)
+     (handle (verify-slot (mut slots) index)
+       (_ (fail (make-supervisor-failure index))))
+     t)
     ((supervisor:exhausted _) nil)
     ((supervisor:waiting _) (error 'unexpected-restart-deadline))))
 
@@ -108,6 +125,9 @@
                   (try (parse-integer (first (rest (rest (rest args)))))) 1))
        (settings (try (supervisor:configure executable 2 limit 0 0)))
        (slots (try (supervisor:open settings width 0))))
+  (handle (verify-all (mut slots) 0)
+    ((schemas:mismatch _) (error 'worker-schema-mismatch))
+    ((schemas:handshake-failed _) (error 'worker-schema-handshake-failed)))
   (try (run (mut slots) settings timeout))
   (pool:close (mut slots))
   0)

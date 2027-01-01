@@ -12,7 +12,7 @@ See the [worker roadmap](ROADMAP.md) for planned message, supervision, and execu
 Install the [Homebrew Norn formula](https://github.com/lesliesrussell/homebrew-norn)
 and use snapshot `0.3.0.20261231` or later. It includes the matching
 compiler and runtime with process-worker support. For Workers
-0.1.0-dev.4, use snapshot 0.3.0.20261231.2 or later.
+0.1.0-dev.5, use snapshot 0.3.0.20261231.2 or later.
 
 ```sh
 brew tap lesliesrussell/norn
@@ -24,7 +24,7 @@ In an existing Norn project, run:
 ```sh
 norn add workers:process \
   --source https://github.com/lesliesrussell/norn-workers.git \
-  --version 0.1.0-dev.4
+  --version 0.1.0-dev.5
 ```
 
 The command vendors the package and pins the selected commit in `norn.lock`.
@@ -229,3 +229,13 @@ There is at most one startup attempt per call. A successful startup does
 not reset the slot's lifetime attempt budget. The policy does not submit
 or replay a job. The arrays returned by the pool and supervisor are
 owned storage and should be accessed through their respective APIs.
+
+## Schema compatibility at startup
+
+In Workers 0.1.0-dev.5, a text worker can use
+`messages:serve-checked` with a request schema ID, reply schema ID, and
+handler. The host calls `schemas:verify` on each idle slot before
+submitting application messages, including after replacement. Both IDs
+must match exactly. A mismatch stops the incompatible slot and returns
+a typed error. The handshake compares versioned IDs. The application
+codec remains responsible for validating individual messages.

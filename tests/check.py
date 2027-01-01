@@ -10,7 +10,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples/src"
-VERSION = "0.1.0-dev.4"
+VERSION = "0.1.0-dev.5"
 
 MANAGED = """
 (import workers:process :as workers)
@@ -241,7 +241,7 @@ def check(directory, norn, compiler, source):
     run(norn, "add", "workers:pool", "--source", upstream, "--version", VERSION, cwd=directory)
     run(norn, "add", "workers:supervisor", "--source", upstream, "--version", VERSION, cwd=directory)
     lock = (directory / "norn.lock").read_text()
-    assert '0.1.0-dev.4' in lock and "workers" in lock, lock
+    assert '0.1.0-dev.5' in lock and "workers" in lock, lock
     upstream.rename(upstream.with_name("upstream-unavailable"))
     src = directory / "src"
     src.mkdir()

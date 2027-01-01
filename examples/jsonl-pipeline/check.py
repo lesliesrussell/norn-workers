@@ -19,6 +19,12 @@ import sys
 import time
 
 print("NORN-WORKER-1", flush=True)
+hello = sys.stdin.readline()
+assert hello.rstrip("\n") == "NORN-SCHEMA-1 14:json-object/v1field-count/v1", hello
+if Path("incompatible").exists():
+    print("!schema-mismatch", flush=True)
+else:
+    print("+" + hello.rstrip("\n"), flush=True)
 for line in sys.stdin:
     job = json.loads(line)["id"]
     with open("seen", "a") as log:
@@ -101,6 +107,11 @@ def check_supervision(directory):
         assert sorted(job for job, _ in admissions) == sorted(jobs), admissions
         pids = dict(admissions)
         assert pids["peer"] == pids["peer-again"] == pids["peer-still"] == pids["bad-body"], pids
+        (directory / "incompatible").touch()
+        rejected = subprocess.run([ROOT / "main", worker, "1", "5000"], cwd=directory,
+                                  input=b'{"id":"must-not-run"}\n', capture_output=True, timeout=5)
+        assert rejected.returncode != 0 and b"mismatch" in rejected.stderr, rejected
+        assert seen.read_text().splitlines() == [" ".join(row) for row in admissions]
         assert pids["crash"] != pids["replacement"] == pids["crash-again"], pids
     finally:
         if host.poll() is None:

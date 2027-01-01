@@ -36,4 +36,4 @@
     ((some (var record)) (transform-record record))
     ((none) (messages:make-malformed-request "invalid-json"))))
 
-(try (messages:serve #'transform))
+(try (messages:serve-checked "json-object/v1" "field-count/v1" #'transform))

@@ -2,7 +2,7 @@
 
 (export response reply application-error malformed-request malformed-reply
         make-reply make-application-error make-malformed-request
-        valid-frame-p decode-response write-line serve)
+        valid-frame-p decode-response write-line serve schema-frame serve-checked)
 
 (defunion response
   (reply (body string))
@@ -17,7 +17,10 @@
   (ftype (function (response) string) encode-response)
   (ftype (function (string) fixnum :fails io-error) write-line)
   (ftype (function ((function (string) response)) fixnum :fails io-error) serve-loop)
-  (ftype (function ((function (string) response)) fixnum :fails io-error) serve))
+  (ftype (function ((function (string) response)) fixnum :fails io-error) serve)
+  (ftype (function (string string) string) schema-frame)
+  (ftype (function (string string (function (string) response)) fixnum :fails io-error)
+         serve-checked))
 
 (defun frame-bytes-p (text index)
   (if (= index (length text)) t
@@ -57,3 +60,20 @@
 (defun serve (handler)
   (process:ready)
   (try (serve-loop handler)))
+
+(defun schema-frame (request-id reply-id)
+  (join-strings (list "NORN-SCHEMA-1 " (integer-to-string (length request-id))
+                     ":" request-id reply-id)))
+
+(defun serve-checked (request-id reply-id handler)
+  (process:ready)
+  (match (handle (read-line (mut (standard-input)) 65536)
+           ((data-failure _ _ _) (error 'invalid-schema-frame)))
+    ((none) 0)
+    ((some (var text))
+     (let* ((expected (schema-frame request-id reply-id)))
+       (if (string= text expected)
+           (progn
+             (try (write-line (join-strings (list "+" expected))))
+             (try (serve-loop handler)))
+           (try (write-line "!schema-mismatch")))))))

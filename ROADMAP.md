@@ -14,8 +14,9 @@ See the [current API](README.md#use-it-from-an-application).
 
 Workers 0.1.0-dev.3 supports bounded text frames and typed response
 variants. The JSON Lines example exchanges records encoded as JSON.
-A future codec API can let applications declare record and list schemas
-once and check compatibility before accepting work.
+The development package checks versioned request and reply schema IDs
+before accepting work. A future codec API can derive those IDs from
+record and list schema declarations.
 
 ## 2. Supervision and bounded work
 
